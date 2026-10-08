@@ -9,6 +9,13 @@ project to a cheaper board, the ESP32-2424S012. It uses the
 ESP32-C3, and the guide's reference sketch,
 [peppersGhostQualia.ino](https://github.com/adafruit/Adafruit_Learning_System_Guides/tree/main/Qualia/Qualia_S3_Peppers_Ghost_Monster_Eye/peppersGhostQualia).
 
+<p align="center">
+  <img src="images/hazel.jpg" width="32%" alt="Hazel eye on the ESP32-2424S012">
+  <img src="images/demon.jpg" width="32%" alt="Demon eye with vertical eyelids">
+  <img src="images/snake.jpg" width="32%" alt="Snake eye with vertical eyelids">
+</p>
+<p align="center"><em>The three eyes on the bare board: hazel, demon and snake.</em></p>
+
 ## Credits
 
 - The eye rendering comes from Phil Burgess (Phil B.) and his
@@ -170,6 +177,7 @@ lib/Adafruit_Monster_Eyes local copy of the library, patched for LittleFS (see i
 data/                     LittleFS contents uploaded to the board
 eyes/                     full-size eye sources and generated eyelids
 tools/                    texture and eyelid scripts
+images/                   photos for this README
 ```
 
 ## Changes to the library
