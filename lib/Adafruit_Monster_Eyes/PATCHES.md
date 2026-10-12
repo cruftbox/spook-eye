@@ -2,7 +2,9 @@
 
 This is a copy of [adafruit/Adafruit_Monster_Eyes](https://github.com/adafruit/Adafruit_Monster_Eyes)
 at commit `b9294941badd2f7a59bdf976668d9586c46bd872` (version 2.3.0), MIT licensed,
-changed for the ESP32-C3, which has no native USB and so cannot present a CIRCUITPY drive.
+changed for the ESP32-C3, which has no native USB and so cannot present a CIRCUITPY drive. The
+ESP32-4848S040 (ESP32-S3 behind a CH340) uses the same LittleFS path, with the library's own
+`Eyes_RGB666` backend unchanged.
 
 All changes are behind `MONSTER_EYES_LITTLEFS`. Without that define the library builds as upstream.
 

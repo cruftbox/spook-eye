@@ -2,16 +2,25 @@
 //
 // SPDX-License-Identifier: MIT
 
-// Pepper's ghost floating eye on the ESP32-2424S012 (ESP32-C3, 1.28" GC9A01).
+// Pepper's ghost floating eye on the ESP32-2424S012 (ESP32-C3, 1.28" GC9A01)
+// and the ESP32-4848S040 (ESP32-S3, 4" ST7701 RGB panel).
 // Ported from Adafruit's peppersGhostQualia sketch (Liz Clark) and the
 // Adafruit_Monster_Eyes library (after Phil Burgess's M4_Eyes).
 //
-// BOOT button (GPIO9):
+// ESP32-2424S012, BOOT button (GPIO9):
 //   short press  cycles hazel, demon, snake
 //   long press   toggles the roll-away-and-return behavior (off at boot)
 // Touching the screen also cycles to the next eye.
+//
+// ESP32-4848S040 has no free button, so the screen does both:
+//   tap          cycles hazel, demon, snake
+//   hold         toggles the roll
+//
 // Over serial, 'n' and 'r' do the same as a short and long press.
 
+#if defined(BOARD_ESP32_4848S040)
+#include <Arduino_GFX_Library.h>
+#endif
 #include <Adafruit_Monster_Eyes.h>
 #include <Wire.h>
 
@@ -20,6 +29,8 @@
 #ifndef MIRROR_IMAGE
 #define MIRROR_IMAGE 0
 #endif
+
+#if defined(BOARD_ESP32_2424S012)
 
 // ESP32-2424S012 pins, confirmed with a display test on this board.
 #define TFT_SCLK 6
@@ -38,6 +49,31 @@
 #define TOUCH_POLL_MS 30
 
 #define TFT_SPI_HZ 40000000
+
+#elif defined(BOARD_ESP32_4848S040)
+
+// ESP32-4848S040 pins, from the ESP32_4848S040_86BOX_GUITION entry in
+// Arduino_GFX's Arduino_GFX_dev_device.h. GPIO0 (BOOT) is a panel data line,
+// so there is no button.
+#define TFT_BL 38
+#define TFT_ROTATION 1
+#define TFT_SCALE 2 // Panel pixels per rendered pixel: a 240 eye fills 480
+
+// GT911 touch controller. It answers at 0x5D or 0x14 depending on how its INT
+// pin sat at power-up, so begin() tries both.
+#define TOUCH_SDA 19
+#define TOUCH_SCL 45
+#define TOUCH_REG_STATUS 0x814E
+#define TOUCH_POLL_MS 30
+#define TOUCH_HOLD 1 // Holding a finger down counts as a long press
+
+#else
+#error "Define BOARD_ESP32_2424S012 or BOARD_ESP32_4848S040"
+#endif
+
+#ifndef TOUCH_HOLD
+#define TOUCH_HOLD 0
+#endif
 
 const char *eyeFiles[] = {
     "/hazel.eye",
@@ -109,14 +145,20 @@ struct Button {
   }
 };
 
+#ifdef BUTTON_PIN
 Button button = {BUTTON_PIN, HIGH, HIGH, 0, 0, false};
+#endif
 
-// Reports a touch once, when a finger first lands. A failed read counts as no
-// finger, since the controller may not answer while it sleeps between touches.
+// Without TOUCH_HOLD, reports a short press once, when a finger first lands.
+// With it, reports a short press when a brief touch lifts and a long press as
+// soon as a touch has been held for the hold time.
 struct Touch {
   bool down = false;
   uint32_t lastPoll = 0;
+  uint32_t downAt = 0;    // When the current touch began
+  bool longFired = false; // Long press already reported for this touch
 
+#if defined(BOARD_ESP32_2424S012)
   void begin() {
     pinMode(TOUCH_RST, OUTPUT);
     digitalWrite(TOUCH_RST, LOW);
@@ -126,30 +168,112 @@ struct Touch {
     Wire.begin(TOUCH_SDA, TOUCH_SCL, 400000);
   }
 
-  bool tapped() {
-    const uint32_t now = millis();
-    if (now - lastPoll < TOUCH_POLL_MS)
-      return false;
-    lastPoll = now;
-
+  // A failed read counts as no finger, since the controller may not answer
+  // while it sleeps between touches.
+  bool fingerDown() {
     uint8_t fingers = 0;
     Wire.beginTransmission(TOUCH_ADDR);
     Wire.write(TOUCH_REG_FINGERS);
     if (Wire.endTransmission(false) == 0 &&
         Wire.requestFrom(TOUCH_ADDR, 1) == 1)
       fingers = Wire.read();
+    return fingers > 0;
+  }
+#elif defined(BOARD_ESP32_4848S040)
+  uint8_t addr = 0; // 0 until the controller is found
+
+  void begin() {
+    Wire.begin(TOUCH_SDA, TOUCH_SCL, 400000);
+    for (uint8_t a : {0x5D, 0x14}) {
+      Wire.beginTransmission(a);
+      if (Wire.endTransmission() == 0) {
+        addr = a;
+        break;
+      }
+    }
+    if (addr)
+      Serial.printf("Touch: GT911 at 0x%02X\n", addr);
+    else
+      Serial.println("Touch: no GT911 found");
+  }
+
+  // The status register holds a fresh-data flag and the finger count. The
+  // flag has to be cleared by hand before the controller reports again, and
+  // between reports the last known state stands.
+  bool fingerDown() {
+    if (!addr)
+      return false;
+    Wire.beginTransmission(addr);
+    Wire.write(TOUCH_REG_STATUS >> 8);
+    Wire.write(TOUCH_REG_STATUS & 0xFF);
+    if (Wire.endTransmission(false) != 0 ||
+        Wire.requestFrom(addr, (uint8_t)1) != 1)
+      return down;
+    const uint8_t status = Wire.read();
+    if (!(status & 0x80))
+      return down;
+    Wire.beginTransmission(addr);
+    Wire.write(TOUCH_REG_STATUS >> 8);
+    Wire.write(TOUCH_REG_STATUS & 0xFF);
+    Wire.write(0);
+    Wire.endTransmission();
+    return (status & 0x0F) > 0;
+  }
+#endif
+
+  Press poll() {
+    const uint32_t now = millis();
+    if (now - lastPoll < TOUCH_POLL_MS)
+      return NONE;
+    lastPoll = now;
 
     const bool wasDown = down;
-    down = (fingers > 0);
-    return down && !wasDown;
+    down = fingerDown();
+    if (!TOUCH_HOLD)
+      return (down && !wasDown) ? SHORT_PRESS : NONE;
+
+    if (down && !wasDown) {
+      downAt = now;
+      longFired = false;
+    } else if (!down && wasDown && !longFired) {
+      return SHORT_PRESS;
+    }
+    if (down && !longFired && (now - downAt) >= LONG_PRESS_MS) {
+      longFired = true;
+      return LONG_PRESS;
+    }
+    return NONE;
   }
 };
 
 Touch touch;
 
+#if defined(BOARD_ESP32_2424S012)
 Eyes_ESPLCD display(EYES_ESPLCD_GC9A01A, 240, 240, TFT_SCLK, TFT_MOSI, TFT_CS,
                     TFT_DC, -1);
 Adafruit_Monster_Eyes eyes(&display);
+#elif defined(BOARD_ESP32_4848S040)
+// The ST7701 takes its init commands over a 3-wire SPI side channel and its
+// pixels over the parallel RGB bus.
+Arduino_DataBus *panelBus =
+    new Arduino_SWSPI(GFX_NOT_DEFINED /* DC */, 39 /* CS */, 48 /* SCK */,
+                      47 /* MOSI */, GFX_NOT_DEFINED /* MISO */);
+Arduino_ESP32RGBPanel *rgbPanel = new Arduino_ESP32RGBPanel(
+    18 /* DE */, 17 /* VSYNC */, 16 /* HSYNC */, 21 /* PCLK */,
+    11 /* R0 */, 12 /* R1 */, 13 /* R2 */, 14 /* R3 */, 0 /* R4 */,
+    8 /* G0 */, 20 /* G1 */, 3 /* G2 */, 46 /* G3 */, 9 /* G4 */, 10 /* G5 */,
+    4 /* B0 */, 5 /* B1 */, 6 /* B2 */, 7 /* B3 */, 15 /* B4 */,
+    1 /* hsync_polarity */, 10 /* hsync_front_porch */,
+    8 /* hsync_pulse_width */, 50 /* hsync_back_porch */,
+    1 /* vsync_polarity */, 10 /* vsync_front_porch */,
+    8 /* vsync_pulse_width */, 20 /* vsync_back_porch */,
+    0 /* pclk_active_neg */, 12000000 /* prefer_speed */);
+Arduino_RGB_Display *gfx = new Arduino_RGB_Display(
+    480, 480, rgbPanel, TFT_ROTATION, true /* auto_flush */, panelBus,
+    GFX_NOT_DEFINED /* RST */, st7701_type9_init_operations,
+    sizeof(st7701_type9_init_operations));
+Adafruit_Monster_Eyes eyes(gfx, TFT_SCALE);
+#endif
 
 uint32_t lastFpsReport = 0;
 
@@ -157,12 +281,16 @@ void setup() {
   Serial.begin(115200);
   eyes.setVerbose(Serial);
 
+#ifdef BUTTON_PIN
   pinMode(BUTTON_PIN, INPUT_PULLUP);
+#endif
   touch.begin();
 
+#if defined(BOARD_ESP32_2424S012)
   display.setSPISpeed(TFT_SPI_HZ);
   display.setOrientation(true /* invert */, false, MIRROR_IMAGE, false);
   display.setBacklightPin(TFT_BL);
+#endif
 
   eyes.setDriveModeEnabled(false);
   eyes.keepStorageMounted(true);
@@ -174,6 +302,13 @@ void setup() {
     while (1)
       delay(1000);
   }
+
+#if defined(BOARD_ESP32_4848S040)
+  // The RGB backend leaves the backlight to the sketch. It goes on only once
+  // the framebuffer has been cleared.
+  pinMode(TFT_BL, OUTPUT);
+  digitalWrite(TFT_BL, HIGH);
+#endif
 
   Serial.printf("Mirror %s, roll %s\n", MIRROR_IMAGE ? "ON" : "OFF",
                 rollEnabled ? "ON" : "OFF");
@@ -187,9 +322,14 @@ void loop() {
   const uint32_t now = millis();
   const uint32_t since = now - rollStart;
 
-  Press press = button.poll();
-  if (touch.tapped())
-    press = SHORT_PRESS; // A tap on the screen also moves to the next eye
+  Press press = NONE;
+#ifdef BUTTON_PIN
+  press = button.poll();
+#endif
+  // A tap on the screen also moves to the next eye
+  const Press touched = touch.poll();
+  if (touched != NONE)
+    press = touched;
   // Serial stand-ins for the button: 'n' next eye, 'r' toggle the roll.
   if (Serial.available()) {
     const int c = Serial.read();
