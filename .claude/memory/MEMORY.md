@@ -1,0 +1,3 @@
+- [spook-eye status](project-spook-eye-status.md) — two boards (C3 2424S012, S3 4848S040) published to cruftbox/spook-eye; user decisions and open unknowns not to re-raise
+- [Keep README current](feedback-keep-readme-current.md) — update README.md with any behaviour, hardware or build change before committing
+- [spook-eye hardware workflow](reference-spook-eye-hardware-workflow.md) — pio path, two envs (COM9, COM10 at 460800), factory backup, serial n/r test keys, heredoc and CRLF gotchas
