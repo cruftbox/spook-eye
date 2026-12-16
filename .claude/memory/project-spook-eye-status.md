@@ -8,7 +8,7 @@ metadata:
   modified: 2026-10-12T02:38:11.236Z
 ---
 
-The private repo is https://github.com/cruftbox/spook-eye (MIT, branch main, commits go straight to main).
+The repo is https://github.com/cruftbox/spook-eye, public since 2026-12-15 (MIT, branch main, commits go straight to main).
 
 **ESP32-2424S012 (C3, 1.28" round):** as of 2026-10-08 the user said it is "working well".
 
